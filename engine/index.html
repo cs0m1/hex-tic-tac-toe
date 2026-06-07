@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Self-Play Matches</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #111;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            color: #eee;
+            display: flex;
+        }
+
+        #sidebar {
+            width: 300px;
+            background: rgba(30, 30, 30, 0.9);
+            height: 100vh;
+            border-right: 1px solid rgba(255,255,255,0.1);
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            z-index: 100;
+        }
+        
+        .match-item {
+            padding: 15px;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+            cursor: pointer;
+        }
+        
+        .match-item:hover {
+            background: rgba(255,255,255,0.1);
+        }
+        
+        .match-item.active {
+            background: rgba(52, 152, 219, 0.3);
+        }
+
+        #hud {
+            position: absolute;
+            top: 20px;
+            left: calc(50% + 150px);
+            transform: translateX(-50%);
+            background: rgba(30, 30, 30, 0.85);
+            backdrop-filter: blur(10px);
+            padding: 15px 30px;
+            border-radius: 40px;
+            border: 1px solid rgba(255,255,255,0.1);
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            z-index: 100;
+        }
+
+        .hud-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .match-item.Normal { border-left: 4px solid #3498db; }
+        .match-item.Auto-Kill { border-left: 4px solid #e74c3c; }
+        .match-item.Blunder { border-left: 4px solid #f1c40f; }
+
+        .icon-btn {
+            background: transparent;
+            border: none;
+            color: #aaa;
+            cursor: pointer;
+            font-size: 18px;
+            padding: 5px;
+            border-radius: 50%;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .icon-btn:hover:not(:disabled) {
+            color: #fff;
+            background: rgba(255,255,255,0.1);
+        }
+
+        .icon-btn:disabled {
+            color: #444;
+            cursor: not-allowed;
+        }
+
+        #statusText {
+            font-weight: bold;
+            font-size: 15px;
+            min-width: 140px;
+            text-align: center;
+            letter-spacing: 0.5px;
+        }
+
+        canvas {
+            display: block;
+            cursor: crosshair;
+            flex-grow: 1;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <h3 style="padding: 15px; margin: 0; border-bottom: 1px solid rgba(255,255,255,0.1)">Match History</h3>
+        <div id="matches-list">Loading...</div>
+    </div>
+
+    <div id="hud">
+        <div class="hud-group">
+            <button class="icon-btn" id="btnStart" onclick="jumpToStart()" title="Jump to Start">⏪</button>
+            <button class="icon-btn" id="btnPrev" onclick="prevMove()" title="Previous Move">⏮</button>
+            <button class="icon-btn" id="btnNext" onclick="nextMove()" title="Next Move">⏭</button>
+            <button class="icon-btn" id="btnEnd" onclick="jumpToEnd()" title="Jump to End">⏩</button>
+        </div>
+        <div id="statusText">Select a match</div>
+    </div>
+    
+    <canvas id="hexCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById('hexCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+        canvas.width = window.innerWidth - 300;
+        canvas.height = window.innerHeight;
+        draw();
+    }
+    window.addEventListener('resize', resize);
+
+    const BOARD_SIZE = 35;
+    const HEX_SIZE = 26;
+    const CENTER = 17;
+
+    let camX = 0, camY = 0;
+    let isDragging = false, startX, startY, initCamX, initCamY;
+
+    let currentMatchMoves = [];
+    let currentStep = 0;
+    let board = [];
+    
+    function resetBoard() {
+        board = Array.from({length: BOARD_SIZE}, () => Array(BOARD_SIZE).fill(0));
+    }
+    
+    function updateStateToStep(step) {
+        resetBoard();
+        for(let i=0; i<step && i<currentMatchMoves.length; i++) {
+            let m = currentMatchMoves[i];
+            board[m.x][m.y] = m.player;
+        }
+        
+        let st = document.getElementById('statusText');
+        if(currentMatchMoves.length === 0) {
+            st.innerHTML = "Select a match";
+        } else {
+            let forcedMsg = "";
+            if (step > 0) {
+                let lastM = currentMatchMoves[step - 1];
+                if (lastM.is_forced) {
+                    forcedMsg = " <span style='color:#e74c3c'>(FORCED/AUTO)</span>";
+                }
+            }
+            st.innerHTML = `Move ${step}/${currentMatchMoves.length}${forcedMsg}`;
+        }
+        
+        document.getElementById('btnPrev').disabled = step <= 0;
+        document.getElementById('btnNext').disabled = step >= currentMatchMoves.length;
+        
+        draw();
+    }
+
+    function jumpToStart() {
+        if(currentStep > 0) {
+            currentStep = 0;
+            updateStateToStep(currentStep);
+        }
+    }
+
+    function prevMove() {
+        if(currentStep > 0) {
+            currentStep--;
+            updateStateToStep(currentStep);
+        }
+    }
+
+    function nextMove() {
+        if(currentStep < currentMatchMoves.length) {
+            currentStep++;
+            updateStateToStep(currentStep);
+        }
+    }
+
+    function jumpToEnd() {
+        if(currentStep < currentMatchMoves.length) {
+            currentStep = currentMatchMoves.length;
+            updateStateToStep(currentStep);
+        }
+    }
+
+    window.addEventListener('keydown', (e) => {
+        if(e.key === 'ArrowLeft') prevMove();
+        else if(e.key === 'ArrowRight') nextMove();
+    });
+
+    function hexCenterPos(q, r) {
+        const x = HEX_SIZE * Math.sqrt(3) * ((q - CENTER) + (r - CENTER) / 2);
+        const y = HEX_SIZE * 3 / 2 * (r - CENTER);
+        return {
+            x: (canvas.width / 2) + x + camX,
+            y: (canvas.height / 2) + y + camY
+        };
+    }
+
+    function draw() {
+        ctx.fillStyle = '#111';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        let lastMove = currentStep > 0 ? currentMatchMoves[currentStep-1] : null;
+        
+        for (let q = 0; q < BOARD_SIZE; q++) {
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                let owner = board[q] && board[q][r] !== undefined ? board[q][r] : 0;
+                let isLast = false;
+                if(owner !== 0 && lastMove) {
+                    isLast = (q === lastMove.x && r === lastMove.y);
+                }
+                
+                let {x, y} = hexCenterPos(q, r);
+                if (x < -50 || x > canvas.width+50 || y < -50 || y > canvas.height+50) continue;
+
+                ctx.beginPath();
+                for (let i = 0; i < 6; i++) {
+                    const angle = Math.PI / 3 * i - Math.PI / 6;
+                    let sz = owner !== 0 ? HEX_SIZE * 0.8 : HEX_SIZE - 1.5; 
+                    const hx = x + sz * Math.cos(angle);
+                    const hy = y + sz * Math.sin(angle);
+                    if (i === 0) ctx.moveTo(hx, hy);
+                    else ctx.lineTo(hx, hy);
+                }
+                ctx.closePath();
+
+                if (owner === 0) {
+                    ctx.strokeStyle = '#333';
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                    if(q === CENTER && r === CENTER && currentStep === 0) {
+                        ctx.fillStyle = '#222';
+                        ctx.fill();
+                    }
+                } else {
+                    ctx.fillStyle = owner === 1 ? '#3498db' : '#e74c3c';
+                    ctx.fill();
+                    if (isLast) {
+                        // Highlight red if it was a forced auto-kill/auto-block move
+                        ctx.strokeStyle = (lastMove && lastMove.is_forced) ? '#e74c3c' : '#f1c40f';
+                        ctx.lineWidth = 3;
+                        ctx.stroke();
+                    }
+                }
+            }
+        }
+    }
+
+    canvas.addEventListener('mousedown', (e) => {
+        isDragging = false;
+        startX = e.offsetX; startY = e.offsetY;
+        initCamX = camX; initCamY = camY;
+    });
+
+    canvas.addEventListener('mousemove', (e) => {
+        if (e.buttons === 1) { 
+            isDragging = true;
+            camX = initCamX + (e.offsetX - startX);
+            camY = initCamY + (e.offsetY - startY);
+            draw();
+        }
+    });
+
+    async function loadMatches() {
+        try {
+            const res = await fetch('/api/matches');
+            const matches = await res.json();
+            
+            const list = document.getElementById('matches-list');
+            list.innerHTML = '';
+            
+            matches.forEach(m => {
+                let div = document.createElement('div');
+                let reasonSafe = (m.end_reason || 'Normal').split(" ")[0]; // Take first word for class
+                div.className = `match-item ${reasonSafe}`;
+                let reasonColor = m.end_reason === 'Normal' ? '#eee' : '#e74c3c';
+                let timeStr = m.timestamp && m.timestamp !== 'N/A' ? m.timestamp : '';
+                
+                div.innerHTML = `<div style="display:flex; justify-content:space-between; margin-bottom: 5px;">
+                                    <strong>Match: ${m.match_id.substring(0,8)}...</strong>
+                                    <small style="color:#aaa">${timeStr}</small>
+                                 </div>
+                                 <div style="font-size: 13px;">
+                                    Winner: ${m.winner} | Total Moves: ${m.total_moves}
+                                 </div>
+                                 <div style="color:${reasonColor}; font-weight:bold; font-size: 13px; margin-top: 5px;">
+                                    ${m.end_reason || 'Normal'}
+                                 </div>`;
+                div.onclick = () => {
+                    document.querySelectorAll('.match-item').forEach(el => el.classList.remove('active'));
+                    div.classList.add('active');
+                    loadMatch(m.match_id);
+                };
+                list.appendChild(div);
+            });
+        } catch(e) {
+            document.getElementById('matches-list').innerHTML = 'Error loading matches';
+        }
+    }
+
+    async function loadMatch(id) {
+        document.getElementById('statusText').innerHTML = 'Loading...';
+        try {
+            const res = await fetch(`/api/match/${id}`);
+            currentMatchMoves = await res.json();
+            currentStep = 0;
+            camX = 0; camY = 0;
+            updateStateToStep(0);
+        } catch(e) {
+            console.error(e);
+            document.getElementById('statusText').innerHTML = 'Error loading match';
+        }
+    }
+
+    resize();
+    resetBoard();
+    loadMatches();
+    
+</script>
+</body>
+</html>
